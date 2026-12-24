@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.2
+
+- Fixed the game getting stuck on the loading screen when started through
+  the AdvanceRP launcher.
+
 ## 1.9.1
 
 - Fixed a rare hang at start-up when another plugin hooks the game at the
