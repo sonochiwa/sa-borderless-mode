@@ -7,8 +7,8 @@ namespace bm {
 void RequireNextReset();
 
 // Hooks Direct3DCreate9 in the d3d9.dll the game uses. IDirect3D9::CreateDevice
-// and IDirect3DDevice9::Reset are hooked through their vtables as soon as the
-// game creates those objects.
+// is hooked through its vtable. Reset is intercepted at RenderWare call sites
+// when available, with a device hook as fallback.
 void InstallD3D9Hooks();
 
 // Presents the game's swap chain again without rendering anything, so the

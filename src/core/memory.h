@@ -35,8 +35,8 @@ bool BytesMatch(const void* address, const unsigned char* expected, size_t size)
 // and the bytes written over them.
 struct BytePatch {
     uintptr_t address;
-    unsigned char original[8];
-    unsigned char patched[8];
+    unsigned char original[12];
+    unsigned char patched[12];
     size_t size;
 };
 

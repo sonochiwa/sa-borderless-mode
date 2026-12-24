@@ -2,6 +2,7 @@
 
 #include "core/hook.h"
 #include "d3d9/present_params.h"
+#include "game/addresses.h"
 #include "game/patches.h"
 #include "input/message_pump.h"
 #include "window/borderless.h"
@@ -32,7 +33,9 @@ CreateDeviceFn g_originalCreateDevice = nullptr;
 ResetFn g_originalReset = nullptr;
 
 LONG g_createDeviceHookState = 0;
+bool g_gameResetsInstalled = false;
 bool g_haveForwardedReset = false;
+D3DFORMAT g_rejectedFormat = D3DFMT_UNKNOWN;
 
 // The device PresentIdleFrame() presents, and the window it presents to. The
 // plugin holds its own reference: GTA destroys and rebuilds its window and
@@ -76,11 +79,31 @@ HWND GetDeviceWindow(IDirect3DDevice9* device,
     return focusWindow;
 }
 
-HRESULT WINAPI HookedReset(IDirect3DDevice9* device,
-                           D3DPRESENT_PARAMETERS* params);
+HRESULT ResetDevice(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* params, ResetFn reset);
+
+HRESULT WINAPI ResetThroughDevice(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* params) {
+    return device->Reset(params);
+}
+
+HRESULT WINAPI ResetFromGame(IDirect3DDevice9* device) {
+    auto* params = reinterpret_cast<D3DPRESENT_PARAMETERS*>(game::kPresentParams);
+    return ResetDevice(device, params, ResetThroughDevice);
+}
+
+HRESULT WINAPI HookedReset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* params) {
+    return ResetDevice(device, params, g_originalReset);
+}
 
 void HookDeviceReset(IDirect3DDevice9* device) {
-    if (g_originalReset || !device) {
+    if (g_gameResetsInstalled || g_originalReset || !device) {
+        return;
+    }
+
+    // AdvanceRP replaces the device during startup. Convert the request
+    // before its wrapper sees it and dispatch through the current vtable.
+    // If another mod owns any site, keep the original device hook instead.
+    g_gameResetsInstalled = InstallGameResets(reinterpret_cast<void*>(&ResetFromGame));
+    if (g_gameResetsInstalled) {
         return;
     }
 
@@ -133,37 +156,45 @@ void AfterReset(IDirect3DDevice9* device,
     }
 }
 
-HRESULT WINAPI HookedReset(IDirect3DDevice9* device,
-                           D3DPRESENT_PARAMETERS* params) {
+HRESULT ResetDevice(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* params, ResetFn reset) {
     D3DPRESENT_PARAMETERS converted = {};
     ConvertMode mode = ConvertPresentParams(params, &converted);
     D3DPRESENT_PARAMETERS* effective =
         mode == ConvertNone ? params : &converted;
 
-    bool redundant = IsRedundantReset(device, effective);
-    if (redundant && g_haveForwardedReset) {
+    // If the previous request needed a 32-bit fallback, compare against
+    // the mode that actually succeeded before asking the launcher again.
+    if (g_haveForwardedReset && mode == ConvertFullscreen &&
+        g_rejectedFormat != D3DFMT_UNKNOWN && converted.BackBufferFormat == g_rejectedFormat) {
+        auto compatible = converted;
+        compatible.BackBufferFormat = D3DFMT_X8R8G8B8;
+        if (IsRedundantReset(device, &compatible)) {
+            return D3D_OK;
+        }
+    }
+    if (g_haveForwardedReset && IsRedundantReset(device, effective)) {
         return D3D_OK;
     }
 
-    HRESULT result = g_originalReset(device, effective);
+    RequireNextReset();
+    HRESULT result = reset(device, effective);
 
     D3DPRESENT_PARAMETERS compatible = {};
     if (FAILED(result) && mode == ConvertFullscreen &&
         Is16BitFormat(converted.BackBufferFormat)) {
         compatible = converted;
         compatible.BackBufferFormat = D3DFMT_X8R8G8B8;
-        result = g_originalReset(device, &compatible);
+        result = reset(device, &compatible);
         if (SUCCEEDED(result)) {
             effective = &compatible;
-            // Worth saying plainly: the game asked for a 16-bit back buffer,
-            // could not have one windowed, and is now running at 32-bit. That
-            // changes how the game looks, and the log is the only place anyone
-            // would find out why.
+            g_rejectedFormat = converted.BackBufferFormat;
         }
     }
 
-    if (FAILED(result) && mode != ConvertNone) {
-        result = g_originalReset(device, params);
+    // Retrying the original exclusive mode through a launcher would
+    // reintroduce the fullscreen request on an already windowed device.
+    if (FAILED(result) && mode != ConvertNone && reset != ResetThroughDevice) {
+        result = reset(device, params);
         mode = ConvertNone;
         effective = params;
     }
@@ -203,10 +234,6 @@ HRESULT WINAPI HookedCreateDevice(IDirect3D9* self,
                                         behaviorFlags, &compatible, device);
         if (SUCCEEDED(result)) {
             effective = &compatible;
-            // Worth saying plainly: the game asked for a 16-bit back buffer,
-            // could not have one windowed, and is now running at 32-bit. That
-            // changes how the game looks, and the log is the only place anyone
-            // would find out why.
         }
     }
 
@@ -268,6 +295,7 @@ void TryHookCreateDeviceThroughTemporaryObject(Direct3DCreate9Fn createD3D9) {
 
 void RequireNextReset() {
     g_haveForwardedReset = false;
+    g_rejectedFormat = D3DFMT_UNKNOWN;
 }
 
 void PresentIdleFrame() {

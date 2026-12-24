@@ -6,6 +6,9 @@
 
 #include <windows.h>
 
+#include <cstring>
+#include <iterator>
+
 namespace bm {
 namespace {
 
@@ -65,6 +68,37 @@ int __cdecl HookedApplyVideoMode(void* arg1, void* arg2, void* arg3) {
 }
 
 }  // namespace
+
+bool InstallGameResets(void* resetFromGame) {
+    if (!game::IsSupportedExecutable()) {
+        return false;
+    }
+
+    BytePatch patches[std::size(game::kResetSites)] = {};
+    for (size_t i = 0; i < std::size(patches); ++i) {
+        const auto& site = game::kResetSites[i];
+        BytePatch& patch = patches[i];
+        patch.address = site.address;
+        patch.size = site.length;
+        std::memcpy(patch.original, game::kPushParams, sizeof(game::kPushParams));
+        std::memcpy(patch.original + 5, site.tail, site.length - 5);
+
+        // PUSH EAX / CALL rel32. Pad at the front so the return address
+        // stays the same. The stdcall wrapper consumes the device pointer.
+        std::memset(patch.patched, 0x90, site.length - 6);
+        patch.patched[site.length - 6] = 0x50;
+        patch.patched[site.length - 5] = 0xE8;
+        const uintptr_t delta = reinterpret_cast<uintptr_t>(resetFromGame) -
+                                site.address - site.length;
+        std::memcpy(patch.patched + site.length - 4, &delta, sizeof(delta));
+    }
+
+    const auto& last = patches[std::size(patches) - 1];
+    const auto result = ApplyAtomicPatchSet(patches, std::size(patches), patches[0].address,
+                                            last.address + last.size);
+    return result.status == PatchSetResult::kApplied ||
+           result.status == PatchSetResult::kAlreadyApplied;
+}
 
 void ApplyNoFrameDelay() {
     if (!game::IsSupportedExecutable()) {

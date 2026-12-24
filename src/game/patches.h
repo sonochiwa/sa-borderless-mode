@@ -2,6 +2,9 @@
 
 namespace bm {
 
+// Redirects RenderWare Reset calls only if the entire set matches.
+bool InstallGameResets(void* resetFromGame);
+
 // Removes GTA's fixed frame delay. Safe to call repeatedly: it re-applies the
 // patch whenever something restored the original bytes, and does nothing when
 // the executable is not GTA SA 1.0 US.

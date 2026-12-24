@@ -14,6 +14,8 @@ bool SameDisplayMode(const D3DPRESENT_PARAMETERS& a,
            a.BackBufferFormat == b.BackBufferFormat &&
            a.BackBufferCount == b.BackBufferCount &&
            a.MultiSampleType == b.MultiSampleType &&
+           a.MultiSampleQuality == b.MultiSampleQuality &&
+           a.Flags == b.Flags &&
            a.SwapEffect == b.SwapEffect &&
            a.hDeviceWindow == b.hDeviceWindow &&
            a.EnableAutoDepthStencil == b.EnableAutoDepthStencil &&
